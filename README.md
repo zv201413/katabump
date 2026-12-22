@@ -79,7 +79,7 @@
 | Variable | 说明 |
 |----------|------|
 | `TURNSTILE_CLICK_X` / `TURNSTILE_CLICK_Y` | 从 **desktop.png** 读取的复选框中心绝对坐标，两个必须同时设置；设置后优先使用 |
-| `TURNSTILE_OFFSET_X` / `TURNSTILE_OFFSET_Y` | 相对于 widget 左上角的偏移，默认 X 为 32，Y 为 widget 高度的一半 |
+| `TURNSTILE_OFFSET_X` / `TURNSTILE_OFFSET_Y` | 相对于 widget 左上角的偏移，默认 X 为 21（根据实际截图标定），Y 为 widget 高度的一半 |
 | `TURNSTILE_MAX_CLICKS` | 最大点击次数，默认 60，支持 1–300 |
 
 手动绝对坐标不会随窗口位置改变。默认计算适用于 Actions 的 X11、DPR=1 显示环境；其他显示缩放也可通过桌面截图设置绝对坐标。脚本不会复用旧运行的坐标。截图中位置正确但仍不通过时，再检查代理出口或验证框显示的错误。

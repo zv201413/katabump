@@ -93,31 +93,7 @@ def send_tg_message(status_icon, status_text, time_left=""):
     except Exception as e:
         print(f"⚠️ Telegram 通知发送异常: {e}")
 
-#  页面注入脚本
-_EXPAND_JS = """
-(function() {
-    var ts = document.querySelector('input[name="cf-turnstile-response"]');
-    if (!ts) return 'no-turnstile';
-    var el = ts;
-    for (var i = 0; i < 20; i++) {
-        el = el.parentElement;
-        if (!el) break;
-        var s = window.getComputedStyle(el);
-        if (s.overflow === 'hidden' || s.overflowX === 'hidden' || s.overflowY === 'hidden')
-            el.style.overflow = 'visible';
-        el.style.minWidth = 'max-content';
-    }
-    document.querySelectorAll('iframe').forEach(function(f){
-        if (f.src && f.src.includes('challenges.cloudflare.com')) {
-            f.style.width = '300px'; f.style.height = '65px';
-            f.style.minWidth = '300px';
-            f.style.visibility = 'visible'; f.style.opacity = '1';
-        }
-    });
-    return 'done';
-})()
-"""
-
+#  页面注入脚本：返回值单独放在最后一行，兼容 WebDriver 和 CDP。
 _EXISTS_JS = """
 var katabumpTurnstileExists = (function(){
     return document.querySelector('input[name="cf-turnstile-response"]') !== null;
@@ -148,15 +124,22 @@ _WININFO_JS = """
 _TURNSTILE_GEOMETRY_JS = """
 var katabumpTurnstileGeometry = (function() {
     var candidates = [];
+    var examined = [];
     var seen = new Set();
     function add(el, source, priority) {
         if (!el || seen.has(el)) return;
         seen.add(el);
         var r = el.getBoundingClientRect();
         var style = window.getComputedStyle(el);
-        if (style.visibility === 'hidden' || style.display === 'none') return;
-        if (r.width < 250 || r.width > 420 || r.height < 40 || r.height > 120) return;
-        if (r.x < 0 || r.y < 0 || r.right > innerWidth || r.bottom > innerHeight) return;
+        var flexible = source === 'widget' && el.getAttribute('data-size') === 'flexible';
+        var reason = null;
+        if (style.visibility === 'hidden' || style.display === 'none') reason = 'hidden';
+        else if (r.width < 250 || (!flexible && r.width > 420) || r.height < 40 || r.height > 120) reason = 'size';
+        else if (r.x < 0 || r.y < 0 || r.x + 21 >= innerWidth ||
+            (!flexible && r.right > innerWidth) || r.bottom > innerHeight) reason = 'outside-viewport';
+        if (examined.length < 40) examined.push({source: source, tag: el.tagName,
+            x: r.x, y: r.y, width: r.width, height: r.height, rejection: reason});
+        if (reason) return;
         candidates.push({source: source, priority: priority,
             x: r.x, y: r.y, width: r.width, height: r.height});
     }
@@ -177,7 +160,7 @@ var katabumpTurnstileGeometry = (function() {
     });
     candidates.sort(function(a, b) { return a.priority - b.priority ||
         a.width * a.height - b.width * b.height; });
-    return {widget: candidates[0] || null, candidates: candidates,
+    return {widget: candidates[0] || null, candidates: candidates, examined: examined,
         window: {screenX: window.screenX, screenY: window.screenY,
             innerWidth: innerWidth, innerHeight: innerHeight,
             outerWidth: outerWidth, outerHeight: outerHeight,
@@ -291,7 +274,8 @@ def _turnstile_click_point(geometry, environ=None):
     if not widget:
         raise ValueError("未找到可见 Turnstile widget；请查看截图后设置手动坐标")
     win = geometry["window"]
-    offset_x = float(env.get("TURNSTILE_OFFSET_X", "").strip() or "32")
+    # 下载的桌面截图中，复选框中心距验证框左边约 21px。
+    offset_x = float(env.get("TURNSTILE_OFFSET_X", "").strip() or "21")
     offset_y = float(env.get("TURNSTILE_OFFSET_Y", "").strip() or widget["height"] / 2)
     if not (0 <= offset_x < widget["width"] and 0 <= offset_y < widget["height"]):
         raise ValueError("点击偏移必须落在 widget 矩形内")
@@ -377,12 +361,7 @@ def handle_turnstile(sb) -> bool:
         print("✅ 已静默通过")
         return True
 
-    # 尝试展开 Turnstile（防止被父容器 overflow:hidden 裁剪）
-    for _ in range(3):
-        try: sb.execute_script(_EXPAND_JS)
-        except Exception: pass
-        time.sleep(0.5)
-
+    # 保留网站布局；给祖先容器设置 minWidth 会撑大整个表单并改变验证框位置。
     _activate_window()
     geometry = sb.execute_script(_TURNSTILE_GEOMETRY_JS) or {}
     point = None
