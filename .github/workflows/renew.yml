@@ -1,0 +1,91 @@
+name: Katabump Auto Renew
+
+on:
+  schedule:
+  # 每天监测一次 UTC 02:00 (北京时间 10:00)。每天都跑,到期即续,避免错过续期窗口。
+  - cron: '0 2 * * *'
+  workflow_dispatch: # 允许手动触发
+
+jobs:
+  Renew-Katabump:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write  
+      contents: read
+    
+    steps:
+    - uses: actions/checkout@v6
+    - name: ⚙ 设置 Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: 🛠️ 安装系统依赖和python依赖
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
+        pip install seleniumbase requests
+        seleniumbase install chromedriver
+
+    - name: ⚙ 设置代理 (sing-box)
+      env:
+        NODE_LINK: ${{ secrets.NODE_LINK }}
+        HTTP_PROXY: ${{ secrets.HTTP_PROXY }}
+        PROXY_URL: ${{ secrets.PROXY_URL }}
+      run: |
+        set -euo pipefail
+        if [[ -z "${HTTP_PROXY//[[:space:]]/}" && -z "${NODE_LINK//[[:space:]]/}" && -n "${PROXY_URL//[[:space:]]/}" ]]; then
+          case "${PROXY_URL,,}" in
+            http://*|https://*)
+              HTTP_PROXY="$PROXY_URL"
+              echo "兼容 PROXY_URL：按 HTTP(S) 代理处理。"
+              ;;
+            *)
+              export NODE_LINK="$PROXY_URL"
+              echo "兼容 PROXY_URL：按代理节点分享链接处理。"
+              ;;
+          esac
+        fi
+        if [[ -n "${HTTP_PROXY//[[:space:]]/}" ]]; then
+          printf 'HTTP_PROXY=%s\n' "$HTTP_PROXY" >> "$GITHUB_ENV"
+          echo "已配置 HTTP_PROXY，使用该代理，跳过 sing-box。"
+          exit 0
+        fi
+        if [[ -z "${NODE_LINK//[[:space:]]/}" ]]; then
+          echo "未配置 NODE_LINK 或 HTTP_PROXY，使用直连。"
+          exit 0
+        fi
+        printf 'NODE_LINK=%s\n' "$NODE_LINK" >> "$GITHUB_ENV"
+        proxy_script="${RUNNER_TEMP}/katabump-setup-proxy.sh"
+        curl --fail --show-error --location --retry 3 \
+          --connect-timeout 10 --max-time 60 \
+          https://main.ssss.nyc.mn/setup_proxy.sh --output "$proxy_script"
+        test -s "$proxy_script"
+        bash "$proxy_script"
+
+    - name: 🚀 运行续期脚本
+      env:
+        KATABUMP_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
+        KATABUMP_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
+        USERS_JSON: ${{ secrets.USERS_JSON }}
+        PROXY_URL: ${{ secrets.PROXY_URL }}
+        TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+        TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+      run: |
+        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+          python3 app.py
+        
+    - name: 🧹 清理旧的工作流运行记录
+      if: always()
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        runs=$(gh run list --workflow="${{ github.workflow }}" --limit=100 --json databaseId --jq '.[].databaseId')
+        count=0
+        for run_id in $runs; do
+          count=$((count + 1))
+          if [ $count -gt 1 ]; then
+            echo "删除运行记录: $run_id"
+            gh run delete $run_id || true
+          fi
+        done
