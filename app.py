@@ -119,16 +119,18 @@ _EXPAND_JS = """
 """
 
 _EXISTS_JS = """
-return (function(){
+var katabumpTurnstileExists = (function(){
     return document.querySelector('input[name="cf-turnstile-response"]') !== null;
-})()
+})();
+return katabumpTurnstileExists;
 """
 
 _SOLVED_JS = """
-return (function(){
+var katabumpTurnstileSolved = (function(){
     var i = document.querySelector('input[name="cf-turnstile-response"]');
     return !!(i && i.value && i.value.length > 20);
-})()
+})();
+return katabumpTurnstileSolved;
 """
 
 _WININFO_JS = """
@@ -144,7 +146,7 @@ _WININFO_JS = """
 
 # Cloudflare iframe 可能处于 closed shadow root 中，此时用外层 widget 的矩形。
 _TURNSTILE_GEOMETRY_JS = """
-return (function() {
+var katabumpTurnstileGeometry = (function() {
     var candidates = [];
     var seen = new Set();
     function add(el, source, priority) {
@@ -181,7 +183,8 @@ return (function() {
             outerWidth: outerWidth, outerHeight: outerHeight,
             screenWidth: screen.width, screenHeight: screen.height,
             dpr: window.devicePixelRatio}};
-})()
+})();
+return katabumpTurnstileGeometry;
 """
 
 # ===== 自动续期相关 =====
@@ -315,8 +318,15 @@ def save_turnstile_diagnostics(sb, stage, geometry=None, point=None):
     try:
         # 不同 SeleniumBase 版本的截图参数不同，用 WebDriver 保证路径不被重写。
         sb.driver.save_screenshot(str(folder / f"{stage}-page.png"))
-    except Exception as e:
-        metadata["page_screenshot_error"] = str(e)
+        metadata["page_screenshot_transport"] = "webdriver"
+    except Exception as webdriver_error:
+        try:
+            # UC 断开 WebDriver 后，通过仍连接浏览器的 CDP 保存页面截图。
+            sb.cdp.save_screenshot(f"{stage}-page.png", folder=str(folder))
+            metadata["page_screenshot_transport"] = "cdp"
+        except Exception as cdp_error:
+            metadata["page_screenshot_error"] = str(webdriver_error)
+            metadata["cdp_screenshot_error"] = str(cdp_error)
 
     desktop_path = folder / f"{stage}-desktop.png"
     try:
