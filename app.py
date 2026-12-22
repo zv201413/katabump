@@ -2,28 +2,20 @@
 # -*- coding: utf-8 -*-
 
 import os
-import json
-import math
 import time
 import subprocess
-from pathlib import Path
 import requests
 from seleniumbase import SB
 
 # 从环境变量获取账号密码和 TG 配置
-EMAIL        = os.environ.get("KATABUMP_EMAIL") or ""    # 登录邮箱(单账号模式)
-PASSWORD     = os.environ.get("KATABUMP_PASSWORD") or "" # 账号密码(单账号模式)
+EMAIL        = os.environ.get("KATABUMP_EMAIL") or ""    # 登录邮箱
+PASSWORD     = os.environ.get("KATABUMP_PASSWORD") or "" # 账号密码
 TG_CHAT_ID   = os.environ.get("TG_CHAT_ID") or ""        # tg通知 chat id(可选)
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN") or ""      # tg通知bot token(可选)
-USERS_JSON   = os.environ.get("USERS_JSON") or ""        # 多账号 JSON(可选)
+
+USERS_JSON = os.environ.get("USERS_JSON") or ""  # 保留现有多账号配置
 
 BASE_URL = "https://dashboard.katabump.com"  # 网站链接
-
-# 当前正在处理的账号(用于 TG 通知脱敏显示)
-CURRENT_EMAIL = EMAIL
-CURRENT_ACCOUNT_INDEX = 0
-ARTIFACTS_DIR = Path("artifacts")
-
 
 def load_accounts():
     """加载账号列表: 优先 USERS_JSON 多账号, 否则回退单账号环境变量。
@@ -62,14 +54,14 @@ def send_tg_message(status_icon, status_text, time_left=""):
     current_time_str = time.strftime("%Y-%m-%d %H:%M:%S", local_time)
 
     # 邮箱脱敏：保留用户名前2位和后2位，中间用****代替
-    if '@' in CURRENT_EMAIL:
-        name, domain = CURRENT_EMAIL.split('@', 1)
+    if '@' in EMAIL:
+        name, domain = EMAIL.split('@', 1)
         if len(name) > 4:
             masked_email = f"{name[:2]}****{name[-2:]}@{domain}"
         else:
             masked_email = f"{name}@{domain}"
     else:
-        masked_email = CURRENT_EMAIL[:2] + '****'
+        masked_email = EMAIL[:2] + '****'
 
     text = (
         f"🇫🇷 katabump 续期通知\n\n"
@@ -93,20 +85,42 @@ def send_tg_message(status_icon, status_text, time_left=""):
     except Exception as e:
         print(f"⚠️ Telegram 通知发送异常: {e}")
 
-#  页面注入脚本：返回值单独放在最后一行，兼容 WebDriver 和 CDP。
+#  页面注入脚本
+_EXPAND_JS = """
+(function() {
+    var ts = document.querySelector('input[name="cf-turnstile-response"]');
+    if (!ts) return 'no-turnstile';
+    var el = ts;
+    for (var i = 0; i < 20; i++) {
+        el = el.parentElement;
+        if (!el) break;
+        var s = window.getComputedStyle(el);
+        if (s.overflow === 'hidden' || s.overflowX === 'hidden' || s.overflowY === 'hidden')
+            el.style.overflow = 'visible';
+        el.style.minWidth = 'max-content';
+    }
+    document.querySelectorAll('iframe').forEach(function(f){
+        if (f.src && f.src.includes('challenges.cloudflare.com')) {
+            f.style.width = '300px'; f.style.height = '65px';
+            f.style.minWidth = '300px';
+            f.style.visibility = 'visible'; f.style.opacity = '1';
+        }
+    });
+    return 'done';
+})()
+"""
+
 _EXISTS_JS = """
-var katabumpTurnstileExists = (function(){
+(function(){
     return document.querySelector('input[name="cf-turnstile-response"]') !== null;
-})();
-return katabumpTurnstileExists;
+})()
 """
 
 _SOLVED_JS = """
-var katabumpTurnstileSolved = (function(){
+(function(){
     var i = document.querySelector('input[name="cf-turnstile-response"]');
     return !!(i && i.value && i.value.length > 20);
-})();
-return katabumpTurnstileSolved;
+})()
 """
 
 _WININFO_JS = """
@@ -118,56 +132,6 @@ _WININFO_JS = """
         ih: window.innerHeight
     };
 })()
-"""
-
-# Cloudflare iframe 可能处于 closed shadow root 中，此时用外层 widget 的矩形。
-_TURNSTILE_GEOMETRY_JS = """
-var katabumpTurnstileGeometry = (function() {
-    var candidates = [];
-    var examined = [];
-    var seen = new Set();
-    function add(el, source, priority) {
-        if (!el || seen.has(el)) return;
-        seen.add(el);
-        var r = el.getBoundingClientRect();
-        var style = window.getComputedStyle(el);
-        var flexible = source === 'widget' && el.getAttribute('data-size') === 'flexible';
-        var reason = null;
-        if (style.visibility === 'hidden' || style.display === 'none') reason = 'hidden';
-        else if (r.width < 250 || (!flexible && r.width > 420) || r.height < 40 || r.height > 120) reason = 'size';
-        else if (r.x < 0 || r.y < 0 || r.x + 21 >= innerWidth ||
-            (!flexible && r.right > innerWidth) || r.bottom > innerHeight) reason = 'outside-viewport';
-        if (examined.length < 40) examined.push({source: source, tag: el.tagName,
-            x: r.x, y: r.y, width: r.width, height: r.height, rejection: reason});
-        if (reason) return;
-        candidates.push({source: source, priority: priority,
-            x: r.x, y: r.y, width: r.width, height: r.height});
-    }
-    document.querySelectorAll('iframe').forEach(function(el) {
-        if ((el.src || '').includes('challenges.cloudflare.com') ||
-            /cloudflare|security challenge/i.test(el.title || '')) add(el, 'iframe', 0);
-    });
-    document.querySelectorAll('.cf-turnstile, [id^="cf-chl-widget-"]').forEach(function(el) {
-        add(el, 'widget', 1);
-    });
-    document.querySelectorAll('input[name="cf-turnstile-response"]').forEach(function(input) {
-        var el = input.parentElement;
-        for (var i = 0; el && i < 6; i++, el = el.parentElement) {
-            if (el.tagName === 'FORM' || el.tagName === 'BODY') break;
-            add(el, 'response-parent-' + i, 2);
-            Array.from(el.children).forEach(function(child) { add(child, 'response-sibling', 2); });
-        }
-    });
-    candidates.sort(function(a, b) { return a.priority - b.priority ||
-        a.width * a.height - b.width * b.height; });
-    return {widget: candidates[0] || null, candidates: candidates, examined: examined,
-        window: {screenX: window.screenX, screenY: window.screenY,
-            innerWidth: innerWidth, innerHeight: innerHeight,
-            outerWidth: outerWidth, outerHeight: outerHeight,
-            screenWidth: screen.width, screenHeight: screen.height,
-            dpr: window.devicePixelRatio}};
-})();
-return katabumpTurnstileGeometry;
 """
 
 # ===== 自动续期相关 =====
@@ -257,101 +221,16 @@ def _activate_window():
     except Exception:
         pass
 
-def _turnstile_click_point(geometry, environ=None):
-    """手动坐标采用桌面截图像素；默认坐标由 widget 和窗口偏移计算。"""
-    env = os.environ if environ is None else environ
-    manual_x = env.get("TURNSTILE_CLICK_X", "").strip()
-    manual_y = env.get("TURNSTILE_CLICK_Y", "").strip()
-    if bool(manual_x) != bool(manual_y):
-        raise ValueError("TURNSTILE_CLICK_X 和 TURNSTILE_CLICK_Y 必须同时设置")
-    if manual_x:
-        x, y = float(manual_x), float(manual_y)
-        if not all(math.isfinite(v) and v >= 0 for v in (x, y)):
-            raise ValueError("手动点击坐标必须是非负有限数值")
-        return {"x": round(x), "y": round(y), "source": "manual"}
+# def _xdotool_click(x: int, y: int):
+#     _activate_window()
+#     try:
+#         subprocess.run(["xdotool", "mousemove", "--sync", str(x), str(y)], timeout=3, stderr=subprocess.DEVNULL)
+#         time.sleep(0.15)
+#         subprocess.run(["xdotool", "click", "1"], timeout=2, stderr=subprocess.DEVNULL)
+#     except Exception:
+#         os.system(f"xdotool mousemove {x} {y} click 1 2>/dev/null")
 
-    widget = geometry.get("widget")
-    if not widget:
-        raise ValueError("未找到可见 Turnstile widget；请查看截图后设置手动坐标")
-    win = geometry["window"]
-    # 下载的桌面截图中，复选框中心距验证框左边约 21px。
-    offset_x = float(env.get("TURNSTILE_OFFSET_X", "").strip() or "21")
-    offset_y = float(env.get("TURNSTILE_OFFSET_Y", "").strip() or widget["height"] / 2)
-    if not (0 <= offset_x < widget["width"] and 0 <= offset_y < widget["height"]):
-        raise ValueError("点击偏移必须落在 widget 矩形内")
-    # X11 / Actions 的默认显示比例为 1；其他比例通过桌面截图标定手动坐标。
-    border = max(0, (win["outerWidth"] - win["innerWidth"]) / 2)
-    viewport_x = widget["x"] + offset_x
-    viewport_y = widget["y"] + offset_y
-    return {"x": round(win["screenX"] + border + viewport_x),
-            "y": round(win["screenY"] + win["outerHeight"] - win["innerHeight"] - border + viewport_y),
-            "viewport_x": viewport_x, "viewport_y": viewport_y, "source": "widget"}
-
-
-def save_turnstile_diagnostics(sb, stage, geometry=None, point=None):
-    """每个账号独立保存页面、桌面、点击标记和几何信息，不保存 token/密码。"""
-    folder = ARTIFACTS_DIR / f"account-{CURRENT_ACCOUNT_INDEX:02d}"
-    folder.mkdir(parents=True, exist_ok=True)
-    if geometry is None:
-        try:
-            geometry = sb.execute_script(_TURNSTILE_GEOMETRY_JS)
-        except Exception as e:
-            geometry = {"error": str(e)}
-    metadata = {"stage": stage, "geometry": geometry, "click_point": point,
-                "click_interval_seconds": 1}
-    try:
-        # 不同 SeleniumBase 版本的截图参数不同，用 WebDriver 保证路径不被重写。
-        sb.driver.save_screenshot(str(folder / f"{stage}-page.png"))
-        metadata["page_screenshot_transport"] = "webdriver"
-    except Exception as webdriver_error:
-        try:
-            # UC 断开 WebDriver 后，通过仍连接浏览器的 CDP 保存页面截图。
-            sb.cdp.save_screenshot(f"{stage}-page.png", folder=str(folder))
-            metadata["page_screenshot_transport"] = "cdp"
-        except Exception as cdp_error:
-            metadata["page_screenshot_error"] = str(webdriver_error)
-            metadata["cdp_screenshot_error"] = str(cdp_error)
-
-    desktop_path = folder / f"{stage}-desktop.png"
-    try:
-        from PIL import ImageGrab
-        ImageGrab.grab(xdisplay=os.environ.get("DISPLAY")).save(desktop_path)
-    except Exception:
-        try:
-            subprocess.run(["scrot", str(desktop_path)], check=True, timeout=5,
-                           capture_output=True)
-        except Exception as e:
-            metadata["desktop_screenshot_error"] = str(e)
-
-    if desktop_path.exists():
-        try:
-            from PIL import Image, ImageDraw
-            with Image.open(desktop_path) as desktop:
-                metadata["desktop_size"] = {"width": desktop.width, "height": desktop.height}
-                if point:
-                    marked = desktop.convert("RGB")
-                    draw = ImageDraw.Draw(marked)
-                    x, y = point["x"], point["y"]
-                    draw.ellipse((x - 12, y - 12, x + 12, y + 12), outline="red", width=2)
-                    draw.line((x - 20, y, x + 20, y), fill="red", width=2)
-                    draw.line((x, y - 20, x, y + 20), fill="red", width=2)
-                    draw.text((max(0, x - 35), max(0, y - 35)), f"({x}, {y})", fill="red")
-                    marked.save(folder / f"{stage}-target.png")
-        except Exception as e:
-            metadata["annotation_error"] = str(e)
-    (folder / f"{stage}.json").write_text(
-        json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"📸 截图和坐标已保存: {folder}/{stage}*")
-    return metadata
-
-
-def _xdotool_click(x, y):
-    # 固定坐标重复点击时 --sync 会等待不存在的鼠标移动事件，造成超时。
-    subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"],
-                   check=True, timeout=3, capture_output=True)
-
-
-#  人机验证处理：先截图并计算坐标，然后每秒按固定屏幕坐标点击。
+#  人机验证处理（使用 SeleniumBase 内置 uc_gui_click_captcha）
 def handle_turnstile(sb) -> bool:
     print("🔍 处理 Cloudflare Turnstile 验证...")
     time.sleep(2)
@@ -361,67 +240,42 @@ def handle_turnstile(sb) -> bool:
         print("✅ 已静默通过")
         return True
 
-    # 保留网站布局；给祖先容器设置 minWidth 会撑大整个表单并改变验证框位置。
-    _activate_window()
-    geometry = sb.execute_script(_TURNSTILE_GEOMETRY_JS) or {}
-    point = None
-    try:
-        point = _turnstile_click_point(geometry)
-        max_clicks = int(os.environ.get("TURNSTILE_MAX_CLICKS", "").strip() or "60")
-        if not 1 <= max_clicks <= 300:
-            raise ValueError("TURNSTILE_MAX_CLICKS 必须在 1 到 300 之间")
-    except (ValueError, KeyError, TypeError) as e:
-        print(f"❌ 无法准备定时点击: {e}")
-        save_turnstile_diagnostics(sb, "coordinate_fail", geometry, point)
-        return False
+    # 尝试展开 Turnstile（防止被父容器 overflow:hidden 裁剪）
+    for _ in range(3):
+        try: sb.execute_script(_EXPAND_JS)
+        except Exception: pass
+        time.sleep(0.5)
 
-    print(f"📐 Turnstile widget 矩形: {geometry.get('widget')}")
-    print(f"📐 当前窗口: {geometry.get('window')}")
-    print(f"🎯 固定 GUI 点击坐标: ({point['x']}, {point['y']})，来源: {point['source']}")
-    metadata = save_turnstile_diagnostics(sb, "before_click", geometry, point)
-    desktop_size = metadata.get("desktop_size")
-    if (point["x"] < 0 or point["y"] < 0 or
-            (desktop_size and (point["x"] >= desktop_size["width"] or
-                              point["y"] >= desktop_size["height"]))):
-        print("❌ 点击坐标超出桌面截图范围，请按截图重新设置")
-        save_turnstile_diagnostics(sb, "coordinate_fail", geometry, point)
-        return False
-
-    next_click = time.monotonic()
-    for attempt in range(1, max_clicks + 1):
-        time.sleep(max(0, next_click - time.monotonic()))
+    # 使用 SeleniumBase 内置 uc_gui_click_captcha 处理 Turnstile
+    # 该方法自动完成：检测验证码类型 → 定位 iframe → 计算坐标 → PyAutoGUI 平滑点击
+    for attempt in range(6):
         if sb.execute_script(_SOLVED_JS):
-            print(f"✅ Turnstile 通过（点击 {attempt - 1} 次）")
-            save_turnstile_diagnostics(sb, "solved", geometry, point)
+            print(f"✅ Turnstile 通过（第 {attempt} 次尝试）")
             return True
-        try:
-            _xdotool_click(point["x"], point["y"])
-        except (OSError, subprocess.SubprocessError) as e:
-            print(f"❌ GUI 点击失败: {e}")
-            save_turnstile_diagnostics(sb, "click_error", geometry, point)
-            return False
-        print(f"🖱️ 第 {attempt}/{max_clicks} 次定时点击 ({point['x']}, {point['y']})")
-        # 不补发因慢操作错过的点击，避免瞬间连续点击。
-        next_click = max(next_click + 1, time.monotonic())
 
-    # 给最后一次点击一秒钟处理时间，并检查最后一秒内返回的 token。
-    time.sleep(max(0, next_click - time.monotonic()))
-    if sb.execute_script(_SOLVED_JS):
-        print(f"✅ Turnstile 通过（点击 {max_clicks} 次）")
-        save_turnstile_diagnostics(sb, "solved", geometry, point)
-        return True
-    print(f"❌ Turnstile 定时点击 {max_clicks} 次仍未通过")
-    save_turnstile_diagnostics(sb, "turnstile_fail", geometry, point)
+        print(f"🖱️ 第 {attempt + 1} 次调用 uc_gui_click_captcha...")
+        try:
+            sb.uc_gui_click_captcha()
+        except Exception as e:
+            print(f"⚠️ uc_gui_click_captcha 调用异常: {e}")
+
+        # 等待验证结果（最多 8 秒）
+        for _ in range(16):
+            time.sleep(0.5)
+            if sb.execute_script(_SOLVED_JS):
+                print(f"✅ Turnstile 通过（第 {attempt + 1} 次尝试）")
+                return True
+
+        print(f"⚠️ 第 {attempt + 1} 次未通过，重试...")
+
+    print("  ❌ Turnstile 6 次均失败")
     return False
 
 #  账户登录
-def login(sb, email=None, password=None) -> bool:
-    email = email or EMAIL
-    password = password or PASSWORD
+def login(sb) -> bool:
     print(f"🌐 打开登录页面: {BASE_URL}/auth/login")
     sb.uc_open_with_reconnect(BASE_URL + "/auth/login", reconnect_time=8)
-    print("⏳ 登录页打开后等待 10 秒...")
-    time.sleep(10)
+    time.sleep(8)
 
     # 先等待 Cloudflare 验证通过（最多等 30 秒）
     print("⏳ 等待 Cloudflare 验证通过...")
@@ -448,7 +302,7 @@ def login(sb, email=None, password=None) -> bool:
             page_title = sb.get_title() or ""
             print(f"  当前 URL: {cur_url}")
             print(f"  当前标题: {page_title}")
-            save_turnstile_diagnostics(sb, "login_load_fail")
+            sb.save_screenshot("login_load_fail.png")
             return False
 
     print("🍪 关闭可能的 Cookie 弹窗...")
@@ -462,11 +316,11 @@ def login(sb, email=None, password=None) -> bool:
         pass
 
     print(f"📧 填写邮箱...")
-    js_fill_input(sb, 'input[type="email"]', email)
+    js_fill_input(sb, 'input[type="email"]', EMAIL)
     time.sleep(1)
     
     print("🔑 填写密码...")
-    js_fill_input(sb, 'input[type="password"]', password)
+    js_fill_input(sb, 'input[type="password"]', PASSWORD)
     time.sleep(3)
 
     # 等待 Turnstile 验证框出现（最多 10 秒）
@@ -482,6 +336,7 @@ def login(sb, email=None, password=None) -> bool:
     if ts_found:
         if not handle_turnstile(sb):
             print("❌ 登录界面的 Turnstile 验证失败")
+            sb.save_screenshot("login_turnstile_fail.png")
             return False
     else:
         print("ℹ️ 未检测到 Turnstile")
@@ -504,7 +359,7 @@ def login(sb, email=None, password=None) -> bool:
         return True
         
     print(f"❌ 登录失败，页面未跳转到账户页。(URL: {sb.get_current_url()}, Title: {page_title})")
-    save_turnstile_diagnostics(sb, "login_failed")
+    sb.save_screenshot("login_failed.png")
     return False
 
 # ===== 自动续期流程 =====
@@ -526,8 +381,8 @@ def _goto_server_detail(sb) -> bool:
     # 检查页面顶部是否已有"还无法续期"全局提示
     alert_text = _read_alert(sb)
     if alert_text and "can't renew" in alert_text.lower():
-        # 每天监测,未到续期窗口是常态;仅打印不推送 TG,避免每天刷屏
-        print(f"ℹ️  未到续期时间,页面顶部提示: {alert_text}")
+        print(f"ℹ️  页面顶部提示: {alert_text}")
+        send_tg_message("ℹ️", "⚠️ 未到续期时间", alert_text)
         return False
 
     # 多种选择器尝试查找 See 链接
@@ -576,7 +431,7 @@ def _goto_server_detail(sb) -> bool:
                     print(f"       - [{txt}] -> {href}")
         except Exception:
             pass
-        save_turnstile_diagnostics(sb, "servers_page_fail")
+        sb.save_screenshot("servers_page_fail.png")
         return False
 
     print("🖱️  点击 'See' 进入服务器详情页...")
@@ -749,8 +604,7 @@ def _check_renew_result(sb):
         print(f"📩 页面提示: {alert_text}")
         low = alert_text.lower()
         if "can't renew" in low or "unable" in low:
-            # 未到续期窗口:每天监测会频繁命中,仅打印不推送 TG,避免刷屏
-            print("ℹ️ 未到续期时间,跳过 TG 推送")
+            send_tg_message("⏳", "未到续期时间", alert_text)
         elif any(kw in low for kw in ( "renewed", "success", "extended")):
             send_tg_message("✅", "续期成功", alert_text)
         else:
@@ -811,6 +665,7 @@ def resolve_browser_proxy(environ=None):
 
 #  脚本执行入口 (可选代理)
 def main():
+    global EMAIL, PASSWORD
     print("#" * 25)
     print("   katabump 自动登录续期")
     print("#" * 25)
@@ -839,9 +694,8 @@ def main():
     print(f"📋 共 {len(accounts)} 个账号待续期")
     login_failed = False
     for idx, acct in enumerate(accounts, 1):
-        global CURRENT_EMAIL, CURRENT_ACCOUNT_INDEX
-        CURRENT_EMAIL = acct["email"]
-        CURRENT_ACCOUNT_INDEX = idx
+        EMAIL = acct["email"]
+        PASSWORD = acct["password"]
         print("\n" + "=" * 30)
         print(f"📧 账号 {idx}/{len(accounts)}: {acct['email']}")
         print("=" * 30)
@@ -853,16 +707,12 @@ def main():
             except Exception:
                 pass
 
-            try:
-                if login(sb, acct["email"], acct["password"]):
-                    renew_server(sb)   # 登录成功后自动续期
-                else:
-                    login_failed = True
-                    print(f"\n❌ 账号 {acct['email']} 登录失败，终止后续续期操作。")
-                    send_tg_message("❌", "登录失败", "未知")
-            except Exception:
-                save_turnstile_diagnostics(sb, "unexpected_error")
-                raise
+            if login(sb):
+                renew_server(sb)   # 登录成功后自动续期
+            else:
+                login_failed = True
+                print(f"\n❌ 账号 {acct['email']} 登录失败，终止后续续期操作。")
+                send_tg_message("❌", "登录失败", "未知")
 
     if login_failed:
         raise SystemExit(1)
