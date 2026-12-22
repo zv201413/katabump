@@ -420,7 +420,8 @@ def login(sb, email=None, password=None) -> bool:
     password = password or PASSWORD
     print(f"🌐 打开登录页面: {BASE_URL}/auth/login")
     sb.uc_open_with_reconnect(BASE_URL + "/auth/login", reconnect_time=8)
-    time.sleep(8)
+    print("⏳ 登录页打开后等待 10 秒...")
+    time.sleep(10)
 
     # 先等待 Cloudflare 验证通过（最多等 30 秒）
     print("⏳ 等待 Cloudflare 验证通过...")
