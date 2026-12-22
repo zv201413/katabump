@@ -62,6 +62,28 @@
 - 配置 `HTTP_PROXY` 时直接使用该地址，跳过 sing-box。GitHub 托管 runner 的 `127.0.0.1` 指 runner 自己；只有 runner 上已启动对应代理服务时才能使用这个地址，不能填写自己电脑的本地代理端口。
 - “Cloudflare 验证已通过”只表示登录表单已出现，后续登录表单中的 Turnstile 仍需独立验证。修复代理配置不保证 Turnstile 一定通过。
 
+### 按截图校准 Turnstile 点击位置
+
+脚本在点击前保存截图，根据当前 widget 矩形和浏览器窗口偏移计算屏幕坐标，再每秒点击一次同一位置，默认最多 60 次；检测到验证成功即停止。登录失败会使工作流显示失败，并继续上传诊断文件。
+
+在 Actions 运行详情底部下载 `katabump-turnstile-运行编号`，每个账号的文件分别位于 `account-01/`、`account-02/`：
+
+- `before_click-page.png`：浏览器页面截图，坐标原点是网页视口左上角。
+- `before_click-desktop.png`：完整桌面截图，坐标原点是屏幕左上角。
+- `before_click-target.png`：在桌面截图中用红色十字标记本次实际点击位置。
+- `before_click.json`：widget 矩形、窗口尺寸、DPR 和计算出的点击坐标。
+- `turnstile_fail-*`：验证未通过时的截图和坐标信息；其他错误也会保存对应诊断文件。
+
+先对照红色十字与截图中的复选框位置。需要调整时，在仓库 **Settings → Secrets and variables → Actions → Variables** 设置以下变量，重新运行工作流：
+
+| Variable | 说明 |
+|----------|------|
+| `TURNSTILE_CLICK_X` / `TURNSTILE_CLICK_Y` | 从 **desktop.png** 读取的复选框中心绝对坐标，两个必须同时设置；设置后优先使用 |
+| `TURNSTILE_OFFSET_X` / `TURNSTILE_OFFSET_Y` | 相对于 widget 左上角的偏移，默认 X 为 32，Y 为 widget 高度的一半 |
+| `TURNSTILE_MAX_CLICKS` | 最大点击次数，默认 60，支持 1–300 |
+
+手动绝对坐标不会随窗口位置改变。默认计算适用于 Actions 的 X11、DPR=1 显示环境；其他显示缩放也可通过桌面截图设置绝对坐标。脚本不会复用旧运行的坐标。截图中位置正确但仍不通过时，再检查代理出口或验证框显示的错误。
+
 ### 注意事项
 - 尽量添加一个干净的节点，以免过不了cf盾
 - cron时间根据自己的服务到期时间的前一天来修改

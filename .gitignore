@@ -3,6 +3,8 @@ node_modules/
 *.log
 .DS_Store
 screenshots/
+artifacts/
+__pycache__/
 .codex
 # Windows 下载残留
 *.Zone.Identifier

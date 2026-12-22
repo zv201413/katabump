@@ -24,7 +24,7 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
-        pip install seleniumbase requests
+        pip install seleniumbase requests pillow
         seleniumbase install chromedriver
 
     - name: ⚙ 设置代理 (sing-box)
@@ -71,10 +71,24 @@ jobs:
         PROXY_URL: ${{ secrets.PROXY_URL }}
         TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
         TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        TURNSTILE_CLICK_X: ${{ vars.TURNSTILE_CLICK_X }}
+        TURNSTILE_CLICK_Y: ${{ vars.TURNSTILE_CLICK_Y }}
+        TURNSTILE_OFFSET_X: ${{ vars.TURNSTILE_OFFSET_X }}
+        TURNSTILE_OFFSET_Y: ${{ vars.TURNSTILE_OFFSET_Y }}
+        TURNSTILE_MAX_CLICKS: ${{ vars.TURNSTILE_MAX_CLICKS }}
       run: |
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
           python3 app.py
-        
+
+    - name: 📸 上传验证截图和坐标
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: katabump-turnstile-${{ github.run_number }}
+        path: artifacts/
+        if-no-files-found: ignore
+        retention-days: 7
+
     - name: 🧹 清理旧的工作流运行记录
       if: always()
       env:
